@@ -391,7 +391,9 @@ priv fn drive_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: 
                 }
                 .Delete => {
                     let .Some(row) = std.mem.replace(mut frame.event.old, .None) else { fail Error.Corrupt }
-                    changed = fts_apply_delete(mut p, cat, cat.schema.fts[fi], row.id, mut facts, mut tmp)?
+                    changed = fts_apply_delete(
+                        mut p, cat, fi, mut work.fts, row.id, mut facts, mut tmp,
+                    )?
                 }
             }
             if changed {
@@ -612,6 +614,8 @@ priv fn run_event(mut p: Pager, cat: Catalog, mut facts: Evidence, mut state: Ru
 }
 
 priv fn submit_event(mut s: Session, move event: EventFrame, mut stack: TriggerStack) -> TriggerFlow needs { std.sys.Fs } fails { Error } {
+    // DDL cascades bypass execute_dml and fts_begin_dml, so keep FTS5 writes eager.
+    s.work.fts.batch = false
     let .Some(cat) = s.catalog else { fail Error.Corrupt }
     let out = Output.memory()
     event.silent = true
