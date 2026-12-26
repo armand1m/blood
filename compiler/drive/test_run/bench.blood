@@ -427,6 +427,11 @@ pub fn dispatch_bench_v2(inv: CliInvocation, identity: blood.emit.BinaryIdentity
     }
 }
 
+priv fn bench_resolve_baseline_in(root: str, raw: str) -> str {
+    let resolved = blood.runner.bench_resolve_baseline_path(raw)
+    if resolved == raw { resolved } else { cli_disk_for_rel(root, resolved) }
+}
+
 fn exec_bench_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, blood.drive_core.Corrupt } {
     let fmt = inv.format
     let .Bench { req } = inv.cmd.clone() else {
@@ -435,8 +440,8 @@ fn exec_bench_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: blo
     // Every judge input is validated, and `--compare`'s counters switched on, before anything is
     // evaluated or the driver is generated: a driver built without `hw` reports no instruction
     // rows, and the comparison would then fail closed on a host that has them.
-    let save_path: Option<str> = match req.save { .Some(raw) => .Some(blood.runner.bench_resolve_baseline_path(raw)), .None => Option<str>.None }
-    let compare_path: Option<str> = match req.compare { .Some(raw) => .Some(blood.runner.bench_resolve_baseline_path(raw)), .None => Option<str>.None }
+    let save_path: Option<str> = match req.save { .Some(raw) => .Some(bench_resolve_baseline_in(root, raw)), .None => Option<str>.None }
+    let compare_path: Option<str> = match req.compare { .Some(raw) => .Some(bench_resolve_baseline_in(root, raw)), .None => Option<str>.None }
     let sums_map: Option<Map<str, u64>> = match req.sums {
         .Some(sp) => {
             let text = match bench_read_file_text(sp) {

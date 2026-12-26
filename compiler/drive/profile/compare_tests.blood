@@ -556,23 +556,23 @@ test "profile: CHECKSUM_MISMATCH hints --no-checksum for varying stdout while pr
         defer { let _ = try { std.os.remove_all(dir)?; true } catch { std.os.Errno { .. } => false } }
 
         // Standalone --lines with varying stdout keeps exit 3 and adds the repeated-run hint.
-        let .Ok(out_lines) = profile_finalize_and_save_receipt(lines_req, pt, .Some(varying.clone()), .Some(1u64), .None, .None, .None, .None, .None, 0u8, true, true, fmt) else { assert false; return }
+        let .Ok(out_lines) = profile_finalize_and_save_receipt(lines_req, pt, .Some(varying.clone()), .Some(1u64), .None, .None, .None, .None, .None, 0u8, true, true, fmt, "") else { assert false; return }
         assert out_lines.exit_code == 3u8
         assert out_lines.failure == .Some(ProfileFailure { verdict: "CHECKSUM_MISMATCH", reason: "Blood run 2: checksum mismatch (pass --no-checksum if stdout varies across runs)" })
 
         // --no-checksum on standalone --lines allows varying stdout and exits 0.
-        let .Ok(out_nck) = profile_finalize_and_save_receipt(ProfileRequest { no_checksum: true, ..lines_req.clone() }, pt, .Some(varying.clone()), .None, .None, .None, .None, .None, .None, 0u8, true, true, fmt) else { assert false; return }
+        let .Ok(out_nck) = profile_finalize_and_save_receipt(ProfileRequest { no_checksum: true, ..lines_req.clone() }, pt, .Some(varying.clone()), .None, .None, .None, .None, .None, .None, 0u8, true, true, fmt, "") else { assert false; return }
         assert out_nck.exit_code == 0u8 && out_nck.failure is .None
 
         // --sums suppresses the hint for both varying runs and mismatches against the golden table.
         let sums = Map.new<str, u64>()
         sums.insert("app.main", 99u64)
         let sums_req = ProfileRequest { sums: .Some("sums.tsv"), ..lines_req.clone() }
-        let .Ok(out_sums_var) = profile_finalize_and_save_receipt(sums_req, pt, .Some(varying.clone()), .Some(1u64), .None, .None, .Some(sums.clone()), .None, .None, 0u8, true, true, fmt) else { assert false; return }
+        let .Ok(out_sums_var) = profile_finalize_and_save_receipt(sums_req, pt, .Some(varying.clone()), .Some(1u64), .None, .None, .Some(sums.clone()), .None, .None, 0u8, true, true, fmt, "") else { assert false; return }
         assert out_sums_var.exit_code == 3u8
         assert out_sums_var.failure == .Some(ProfileFailure { verdict: "CHECKSUM_MISMATCH", reason: "Blood run 2: checksum mismatch" })
 
-        let .Ok(out_sums_tbl) = profile_finalize_and_save_receipt(sums_req, pt, .Some(steady.clone()), .Some(1u64), .None, .None, .Some(sums.clone()), .None, .None, 0u8, true, true, fmt) else { assert false; return }
+        let .Ok(out_sums_tbl) = profile_finalize_and_save_receipt(sums_req, pt, .Some(steady.clone()), .Some(1u64), .None, .None, .Some(sums.clone()), .None, .None, 0u8, true, true, fmt, "") else { assert false; return }
         assert out_sums_tbl.exit_code == 3u8
         assert out_sums_tbl.failure == .Some(ProfileFailure { verdict: "CHECKSUM_MISMATCH", reason: "checksum differs from --sums" })
 
@@ -580,9 +580,9 @@ test "profile: CHECKSUM_MISMATCH hints --no-checksum for varying stdout while pr
         let ws: Vec<u64> = [100u64, 100u64, 100u64, 100u64, 100u64, 100u64]
         let (duel_ck, _) = profile_judge_duel_with("./old", ws, ws, pc_side(ws, 0u8, .Some(1u64), .None), pc_side(ws, 0u8, .Some(9u64), .None), [], false, .None, .None, 0u64)
         let duel_req = ProfileRequest { entry: "app.main", vs_cmd: .Some("./old") }
-        let .Ok(out_duel) = profile_finalize_and_save_receipt(duel_req, pt, .Some(steady.clone()), .Some(1u64), .Some(duel_ck.clone()), .None, .None, .None, .None, 3u8, false, false, fmt) else { assert false; return }
+        let .Ok(out_duel) = profile_finalize_and_save_receipt(duel_req, pt, .Some(steady.clone()), .Some(1u64), .Some(duel_ck.clone()), .None, .None, .None, .None, 3u8, false, false, fmt, "") else { assert false; return }
         assert out_duel.exit_code == 3u8 && out_duel.failure is .Some(df) && df.reason.contains("(pass --no-checksum to skip output comparison)")
-        let .Ok(out_duel_sums) = profile_finalize_and_save_receipt(ProfileRequest { sums: .Some("sums.tsv"), ..duel_req.clone() }, pt, .Some(steady.clone()), .Some(1u64), .Some(duel_ck), .None, .Some(sums.clone()), .None, .None, 3u8, false, false, fmt) else { assert false; return }
+        let .Ok(out_duel_sums) = profile_finalize_and_save_receipt(ProfileRequest { sums: .Some("sums.tsv"), ..duel_req.clone() }, pt, .Some(steady.clone()), .Some(1u64), .Some(duel_ck), .None, .Some(sums.clone()), .None, .None, 3u8, false, false, fmt, "") else { assert false; return }
         assert out_duel_sums.exit_code == 3u8 && out_duel_sums.failure is .Some(dfs) && !dfs.reason.contains("--no-checksum")
 
         // Thread sweep mismatch across thread counts gets the repeated-run hint unless --sums is set.
@@ -594,27 +594,27 @@ test "profile: CHECKSUM_MISMATCH hints --no-checksum for varying stdout while pr
             ],
         }
         let thr_req = ProfileRequest { entry: "app.main", threads: [1u64, 2u64], runs: 2u64, warmup: 0u64 }
-        let .Ok(out_thr) = profile_finalize_and_save_receipt(thr_req, pt, .Some(steady.clone()), .Some(1u64), .None, .Some(sweep.clone()), .None, .None, .None, 0u8, false, false, fmt) else { assert false; return }
+        let .Ok(out_thr) = profile_finalize_and_save_receipt(thr_req, pt, .Some(steady.clone()), .Some(1u64), .None, .Some(sweep.clone()), .None, .None, .None, 0u8, false, false, fmt, "") else { assert false; return }
         assert out_thr.exit_code == 3u8
         assert out_thr.failure == .Some(ProfileFailure { verdict: "CHECKSUM_MISMATCH", reason: "threads=2 run 1: checksum mismatch (pass --no-checksum if stdout varies across runs)" })
-        let .Ok(out_thr_sums) = profile_finalize_and_save_receipt(ProfileRequest { sums: .Some("sums.tsv"), ..thr_req }, pt, .Some(steady), .Some(1u64), .None, .Some(sweep), .Some(sums), .None, .None, 0u8, false, false, fmt) else { assert false; return }
+        let .Ok(out_thr_sums) = profile_finalize_and_save_receipt(ProfileRequest { sums: .Some("sums.tsv"), ..thr_req }, pt, .Some(steady), .Some(1u64), .None, .Some(sweep), .Some(sums), .None, .None, 0u8, false, false, fmt, "") else { assert false; return }
         assert out_thr_sums.exit_code == 3u8
         assert out_thr_sums.failure == .Some(ProfileFailure { verdict: "CHECKSUM_MISMATCH", reason: "threads=2 run 1: checksum mismatch" })
 
         // Non-checksum run failures and sampling-only failures are untouched.
         let bad_exit = pc_summary_runs([ProfileRun { exit_code: .Some(2u8), signal: .None, checksum: .Some(1u64) }])
-        let .Ok(out_exit) = profile_finalize_and_save_receipt(lines_req, pt, .Some(bad_exit), .Some(1u64), .None, .None, .None, .None, .None, 0u8, true, true, fmt) else { assert false; return }
+        let .Ok(out_exit) = profile_finalize_and_save_receipt(lines_req, pt, .Some(bad_exit), .Some(1u64), .None, .None, .None, .None, .None, 0u8, true, true, fmt, "") else { assert false; return }
         assert out_exit.exit_code == 3u8
         assert out_exit.failure == .Some(ProfileFailure { verdict: "FAILED_RUN", reason: "Blood run 1: exit 2" })
 
         let samp_fail = ProfileFailure { verdict: "profiler_unavailable", reason: "sample missing" }
-        let .Ok(out_samp) = profile_finalize_and_save_receipt(lines_req, pt, .None, .None, .None, .None, .None, .None, .Some(samp_fail.clone()), 0u8, true, true, fmt) else { assert false; return }
+        let .Ok(out_samp) = profile_finalize_and_save_receipt(lines_req, pt, .None, .None, .None, .None, .None, .None, .Some(samp_fail.clone()), 0u8, true, true, fmt, "") else { assert false; return }
         assert out_samp.exit_code == 1u8 && out_samp.failure == .Some(samp_fail)
 
         // --save keeps the raw failure in the persisted JSONL receipt while hinting in report output.
         let save_path = "$dir/receipt.jsonl"
         let save_req = ProfileRequest { entry: "app.main", save: .Some(save_path.clone()), runs: 2u64, warmup: 0u64 }
-        let .Ok(out_save) = profile_finalize_and_save_receipt(save_req, pt, .Some(varying), .Some(1u64), .None, .None, .None, .None, .None, 0u8, false, false, fmt) else { assert false; return }
+        let .Ok(out_save) = profile_finalize_and_save_receipt(save_req, pt, .Some(varying), .Some(1u64), .None, .None, .None, .None, .None, 0u8, false, false, fmt, "") else { assert false; return }
         assert out_save.exit_code == 3u8
         assert out_save.failure is .Some(sf) && sf.reason.contains("--no-checksum")
         let saved_txt = std.sys.Fs.read_text(save_path) ?? ""
