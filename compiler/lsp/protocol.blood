@@ -236,6 +236,8 @@ pub struct ServerCapabilities {
     text_document_sync: TextDocumentSyncOptions,
     hover_provider: bool,
     definition_provider: bool,
+    references_provider: bool,
+    type_definition_provider: bool,
     document_symbol_provider: bool,
     workspace_symbol_provider: bool,
     folding_range_provider: bool,
@@ -303,11 +305,27 @@ pub struct DidSaveTextDocumentParams {
     @std.Json(omit_empty: true) text: Option<str> = .None,
 }
 
-/// Parameters shared by `textDocument/hover` and `textDocument/definition`.
+/// Parameters shared by `textDocument/hover`, `textDocument/definition`, and
+/// `textDocument/typeDefinition`.
 @derive(std.Json, std.Eq)
 pub struct TextDocumentPositionParams {
     @std.Json(rename: "textDocument") text_document: TextDocumentIdentifier,
     position: Position,
+}
+
+/// Whether `textDocument/references` includes the declaration site.
+@derive(std.Json, std.Eq, Copy)
+pub struct ReferenceContext {
+    @std.Json(rename: "includeDeclaration") include_declaration: bool,
+}
+
+/// Parameters of `textDocument/references`. A missing `context` means the declaration is
+/// included.
+@derive(std.Json, std.Eq)
+pub struct ReferenceParams {
+    @std.Json(rename: "textDocument") text_document: TextDocumentIdentifier,
+    position: Position,
+    @std.Json(omit_empty: true) context: Option<ReferenceContext> = .None,
 }
 
 /// Parameters of `textDocument/documentSymbol`.

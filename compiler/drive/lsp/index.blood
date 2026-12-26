@@ -768,6 +768,7 @@ priv fn lsp_index_from_read(
     let expr_targets_by_def: Map<u64, Map<u32, u64>> = Map.new()
     let idx_defs_by_rel: Map<str, Vec<blood.lsp.IndexedDef>> = Map.new()
     let pkg_by_rel: Map<str, str> = Map.new()
+    let ns_by_rel: Map<str, str> = Map.new()
     let type_resolver = lsp_type_resolver_new()
 
     for out_idx in 0u64..kept_rows.len() {
@@ -844,6 +845,9 @@ priv fn lsp_index_from_read(
                 if !pkg_by_rel.contains_str(rel) {
                     pkg_by_rel.insert(rel.clone(), d.name.pkg.clone())
                 }
+                if !ns_by_rel.contains_str(rel) {
+                    ns_by_rel.insert(rel.clone(), d.name.ns.clone())
+                }
                 lsp_type_resolver_add(mut type_resolver, LspTypeEntry {
                     origin: LspNavOrigin { rel: rel.clone(), pkg: d.name.pkg.clone() },
                     ns: d.name.ns.clone(),
@@ -896,6 +900,9 @@ priv fn lsp_index_from_read(
     be.expr_targets = expr_targets_by_def
     be.snapshots = next_snapshots
     be.nav_by_uri = next_nav_by_uri
+    be.type_resolver = type_resolver
+    be.ns_by_rel = ns_by_rel
+    be.pkg_by_rel = pkg_by_rel
     be.uri_by_rel = uri_by_rel.clone()
     be.has_indexed = true
 }

@@ -38,6 +38,8 @@ pub enum LspAction {
     DidClose { uri: str },
     Hover { id: RpcId, doc: OpenDoc, byte_offset: u64, token: u64 },
     Definition { id: RpcId, doc: OpenDoc, byte_offset: u64, token: u64 },
+    References { id: RpcId, doc: OpenDoc, byte_offset: u64, include_declaration: bool, token: u64 },
+    TypeDefinition { id: RpcId, doc: OpenDoc, byte_offset: u64, token: u64 },
     DocumentSymbols { id: RpcId, doc: OpenDoc, token: u64 },
     WorkspaceSymbols { id: RpcId, query: str, docs: Vec<OpenDoc>, token: u64 },
 }
@@ -56,6 +58,8 @@ pub enum LspReply {
     Diagnostics { batch: Vec<PublishDiagnosticsParams>, active_uris: Option<Set<str>> = .None },
     Hover { id: RpcId, result: Option<Hover>, token: u64 },
     Definition { id: RpcId, result: Option<Location>, token: u64 },
+    References { id: RpcId, result: Vec<Location>, token: u64 },
+    TypeDefinition { id: RpcId, result: Option<Location>, token: u64 },
     DocumentSymbols { id: RpcId, result: Vec<DocumentSymbol>, token: u64 },
     WorkspaceSymbols { id: RpcId, result: Vec<SymbolInformation>, token: u64 },
 }
@@ -89,6 +93,8 @@ priv fn null_reply(move action: LspAction) -> LspReply {
         LspAction.DidClose { .. } => LspReply.None,
         LspAction.Hover { id, token, .. } => LspReply.Hover { id, result: Option.None, token },
         LspAction.Definition { id, token, .. } => LspReply.Definition { id, result: Option.None, token },
+        LspAction.References { id, token, .. } => LspReply.References { id, result: [], token },
+        LspAction.TypeDefinition { id, token, .. } => LspReply.TypeDefinition { id, result: Option.None, token },
         LspAction.DocumentSymbols { id, token, .. } => LspReply.DocumentSymbols { id, result: [], token },
         LspAction.WorkspaceSymbols { id, token, .. } => LspReply.WorkspaceSymbols { id, result: [], token },
     }
@@ -107,6 +113,8 @@ pub enum ServerPhase {
 priv enum PendingRequestKind {
     Hover,
     Definition,
+    References,
+    TypeDefinition,
     DocumentSymbols,
     WorkspaceSymbols,
 }
@@ -151,6 +159,8 @@ pub fn default_capabilities(enc: PositionEncoding) -> ServerCapabilities {
         },
         hover_provider: true,
         definition_provider: true,
+        references_provider: true,
+        type_definition_provider: true,
         document_symbol_provider: true,
         workspace_symbol_provider: true,
         folding_range_provider: true,
@@ -388,6 +398,42 @@ fn handle_request(mut s: Server, move id: RpcId, method: str, params_json: str) 
                 let off: u64 = doc.index.position_to_offset(doc.text, params.position, enc)
                 let token: u64 = record_in_flight(mut s, id, PendingRequestKind.Definition)
                 action_event(LspAction.Definition { id, doc, byte_offset: off, token })
+            },
+        }
+    }
+    if method == "textDocument/references" {
+        let params: ReferenceParams = try {
+            std.json.decode<ReferenceParams>(params_json)?
+        } catch {
+            std.json.Bad { .. } => return single_err_reply(id.clone(), ERR_INVALID_PARAMS, "invalid references params"),
+        }
+        let include_decl: bool = match params.context {
+            .Some(ctx) => ctx.include_declaration,
+            .None => true,
+        }
+        let enc: PositionEncoding = s.encoding
+        return match s.docs.get_cloned(params.text_document.uri) {
+            .None => send_event(encode_rpc_response(rpc_ok(id, "[]"))),
+            .Some(doc) => {
+                let off: u64 = doc.index.position_to_offset(doc.text, params.position, enc)
+                let token: u64 = record_in_flight(mut s, id, PendingRequestKind.References)
+                action_event(LspAction.References { id, doc, byte_offset: off, include_declaration: include_decl, token })
+            },
+        }
+    }
+    if method == "textDocument/typeDefinition" {
+        let params: TextDocumentPositionParams = try {
+            std.json.decode<TextDocumentPositionParams>(params_json)?
+        } catch {
+            std.json.Bad { .. } => return single_err_reply(id.clone(), ERR_INVALID_PARAMS, "invalid typeDefinition params"),
+        }
+        let enc: PositionEncoding = s.encoding
+        return match s.docs.get_cloned(params.text_document.uri) {
+            .None => send_event(encode_rpc_response(rpc_ok_null(id))),
+            .Some(doc) => {
+                let off: u64 = doc.index.position_to_offset(doc.text, params.position, enc)
+                let token: u64 = record_in_flight(mut s, id, PendingRequestKind.TypeDefinition)
+                action_event(LspAction.TypeDefinition { id, doc, byte_offset: off, token })
             },
         }
     }
@@ -931,6 +977,23 @@ priv fn server_apply(mut s: Server, move reply: LspReply) -> Vec<str> {
         },
         LspReply.Definition { id, result, token } => {
             if !take_matching_in_flight(mut s, id, PendingRequestKind.Definition, token) {
+                return []
+            }
+            match move result {
+                .Some(loc) => [encode_rpc_response(rpc_ok(id, std.json.encode<Location>(loc)))],
+                .None => [encode_rpc_response(rpc_ok_null(id))],
+            }
+        },
+        LspReply.References { id, result, token } => {
+            if !take_matching_in_flight(mut s, id, PendingRequestKind.References, token) {
+                return []
+            }
+            let locs: Vec<Location> = result
+            sort_and_cap_references(mut locs, MAX_REFERENCES)
+            [encode_rpc_response(rpc_ok(id, std.json.encode<Vec<Location>>(locs)))]
+        },
+        LspReply.TypeDefinition { id, result, token } => {
+            if !take_matching_in_flight(mut s, id, PendingRequestKind.TypeDefinition, token) {
                 return []
             }
             match move result {

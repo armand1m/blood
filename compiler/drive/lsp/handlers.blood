@@ -49,6 +49,9 @@ priv fn lsp_clear_index(mut be: LspBackend) {
     be.expr_targets = Map.new()
     be.snapshots = blood.lsp.SnapshotStore.new()
     be.nav_by_uri = Map.new()
+    be.type_resolver = lsp_type_resolver_new()
+    be.ns_by_rel = Map.new()
+    be.pkg_by_rel = Map.new()
     be.uri_by_rel = Map.new()
     be.has_indexed = false
 }
@@ -510,6 +513,287 @@ priv fn lsp_resolve_definition(
     }
 }
 
+/// The definition index the cursor resolves to, preferring the tighter navigation span: the
+/// same candidate rule `lsp_resolve_definition` applies. A cursor on a local binding yields
+/// `.None` because a local carries no definition row of its own.
+priv fn lsp_cursor_def_target(
+    be: LspBackend,
+    snap: blood.lsp.DocSnapshot,
+    uri: str,
+    query_off: u64,
+) -> Option<u64> {
+    let expr_hit: Option<(blood.lsp.ByteSpan, u64)> = match snap.index.lookup(query_off) {
+        .Some(hit) => if hit.def_index < be.defs.len() {
+            match lsp_resolve_target(be, hit, true) {
+                .Some(ti) => .Some((hit.span, ti))
+                .None => .None,
+            }
+        } else {
+            .None
+        },
+        .None => .None,
+    }
+    let nav_hit = lsp_lookup_nav(be, uri, query_off)
+    match (expr_hit, nav_hit) {
+        (.Some((esp, eti)), .Some(nh)) => {
+            let prefer_nav: bool = nh.span.len() < esp.len()
+                || (nh.span.len() == esp.len() && nh.target is .Local)
+            if prefer_nav {
+                match nh.target {
+                    .Def { def_index } => if def_index < be.defs.len() { .Some(def_index) } else { .Some(eti) },
+                    .Local => .Some(eti),
+                }
+            } else {
+                .Some(eti)
+            }
+        },
+        (.None, .Some(nh)) => match nh.target {
+            .Def { def_index } => if def_index < be.defs.len() { .Some(def_index) } else { .None },
+            .Local => .None,
+        },
+        (.Some((_, eti)), .None) => .Some(eti),
+        (.None, .None) => .None,
+    }
+}
+
+/// The definition index a navigation target points at, or `.None` for a local binding.
+priv fn lsp_nav_target_def(target: LspNavTarget) -> Option<u64> {
+    match target {
+        .Def { def_index } => .Some(def_index),
+        .Local => .None,
+    }
+}
+
+/// The return type name written after the last `->` of `sig`, stopping at the first byte that
+/// is neither an identifier byte nor a dot. Empty when `sig` holds no arrow or no name after it.
+priv fn lsp_return_type_name(sig: str) -> str {
+    let raw = std.bytes.of_str(sig)
+    let arrow: Option<u64> = .None
+    let i: u64 = 0u64
+    while i + 1u64 < raw.len() {
+        if raw[i] == 45u8 && raw[i + 1u64] == 62u8 {
+            arrow = .Some(i)
+        }
+        i += 1u64
+    }
+    let .Some(at) = arrow else { return "" }
+    let p: u64 = at + 2u64
+    while p < raw.len() && (raw[p] == 32u8 || raw[p] == 9u8) {
+        p += 1u64
+    }
+    let q: u64 = p
+    while q < raw.len() && (lsp_is_ident_byte(raw[q]) || raw[q] == 46u8) {
+        q += 1u64
+    }
+    if q == p {
+        return ""
+    }
+    sig[p..q].clone()
+}
+
+/// Resolves `textDocument/typeDefinition`: the declaration site of the type the symbol under
+/// the cursor names.
+///
+/// A nominal target (struct, enum, refined, trait, service, layer, bundle) resolves to itself.
+/// Any other target resolves through the return type written in its signature. A local binding,
+/// a builtin type name, or an unresolvable type yields `.None`.
+priv fn lsp_resolve_type_definition(
+    be: LspBackend,
+    doc: blood.lsp.OpenDoc,
+    byte_offset: u64,
+) -> Option<blood.lsp.Location> needs { std.sys.Fs } {
+    let snap = be.snapshots.get_cloned(doc.uri) ?? return .None
+    let query_off: u64 = if snap.text == doc.text {
+        byte_offset
+    } else {
+        blood.lsp.map_offset_to_old(snap.text, doc.text, byte_offset)
+    }
+    let .Some(ti) = lsp_cursor_def_target(be, snap, doc.uri, query_off) else { return .None }
+    let target = be.defs[ti]
+    let mut_cache: Map<str, (str, blood.lsp.LineIndex)> = Map.new()
+    if lsp_is_type_nav_tag(target.tag) {
+        return lsp_def_location_for_doc(be, snap, doc, target, mut mut_cache)
+    }
+    let type_name: str = lsp_return_type_name(target.sig)
+    if type_name.len() == 0u64 {
+        return .None
+    }
+    let origin = LspNavOrigin { rel: target.path.clone(), pkg: be.pkg_by_rel.get_cloned_str(target.path) ?? "" }
+    let item_ns: str = be.ns_by_rel.get_cloned_str(target.path) ?? ""
+    let .Some(type_def) = lsp_type_resolver_resolve(be.type_resolver, origin, item_ns, type_name) else { return .None }
+    if type_def >= be.defs.len() {
+        return .None
+    }
+    lsp_def_location_for_doc(be, snap, doc, be.defs[type_def], mut mut_cache)
+}
+
+/// Appends the byte span of every whole-word `name` occurrence in `raw`. A word boundary is a
+/// byte that is not an identifier byte; the text edges count as boundaries.
+priv fn lsp_word_spans(raw: [u8], name: [u8], mut out: Vec<blood.lsp.ByteSpan>) {
+    if name.len() == 0u64 || raw.len() < name.len() {
+        return
+    }
+    let i: u64 = 0u64
+    while i + name.len() <= raw.len() {
+        let matched: bool = for j in 0u64..name.len() {
+            if raw[i + j] != name[j] {
+                break false
+            }
+        } else { true }
+        if matched {
+            let end: u64 = i + name.len()
+            let before_ok: bool = i == 0u64 || !lsp_is_ident_byte(raw[i - 1u64])
+            let after_ok: bool = end == raw.len() || !lsp_is_ident_byte(raw[end])
+            if before_ok && after_ok {
+                out.push(blood.lsp.ByteSpan.new(i, end))
+            }
+            i = end
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// The identifier word surrounding `off` in `text`. When `off` sits on a non-word byte, the
+/// word ending at `off` is returned. Empty when no word touches `off`.
+priv fn lsp_word_at(text: str, off: u64) -> str {
+    let raw = std.bytes.of_str(text)
+    if raw.len() == 0u64 {
+        return ""
+    }
+    let clamped: u64 = if off >= raw.len() { raw.len() } else { off }
+    let lo: u64 = clamped
+    while lo > 0u64 && lsp_is_ident_byte(raw[lo - 1u64]) {
+        lo -= 1u64
+    }
+    let hi: u64 = clamped
+    while hi < raw.len() && lsp_is_ident_byte(raw[hi]) {
+        hi += 1u64
+    }
+    if lo == hi {
+        return ""
+    }
+    text[lo..hi].clone()
+}
+
+/// Whether every segment of the slash-separated `rel` is scannable: not a dot-directory and
+/// not the `target` build directory.
+priv fn lsp_rel_is_scannable(rel: str) -> bool {
+    for part in std.text.split(rel, "/") {
+        if part.len() == 0u64 {
+            continue
+        }
+        if part.starts_with(".") || part == "target" {
+            return false
+        }
+    }
+    true
+}
+
+/// Every `.blood` file under the workspace root as sorted relative paths. `std.fs_ops.walk_dir`
+/// lists the tree deterministically and never follows symlinks; dot-directories and `target`
+/// are skipped. One request reads every scannable file, so a very large workspace makes one
+/// `textDocument/references` request cost one full workspace scan.
+priv fn lsp_workspace_blood_rels(be: LspBackend) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.fs_ops.walk_dir(be.cfg.root)?
+    let rels: Vec<str> = []
+    for entry in entries {
+        if entry.is_dir || !entry.path.ends_with(".blood") {
+            continue
+        }
+        if lsp_path_to_rel(be.cfg.root, entry.path) is .Some(rel) && lsp_rel_is_scannable(rel) {
+            rels.push(rel)
+        }
+    }
+    rels.sort()
+    rels
+}
+
+/// The live text and line index of one workspace file: the open document when it is open,
+/// else the file on disk. Unreadable or invalid UTF-8 files yield empty text.
+priv fn lsp_file_text(be: LspBackend, rel: str) -> (str, blood.lsp.LineIndex) needs { std.sys.Fs } {
+    if be.uri_by_rel.get_cloned_str(rel) is .Some(uri) {
+        if be.open_docs.get_cloned(uri) is .Some(open) {
+            return (open.text.clone(), open.index)
+        }
+    }
+    let path: str = lsp_normalize_abs(be.cfg.root, rel)
+    let maybe_text: Option<str> = try std.sys.Fs.read_text(path)
+    let text: str = maybe_text ?? ""
+    (text, blood.lsp.LineIndex.build(text))
+}
+
+/// Resolves `textDocument/references`: every whole-word occurrence of the symbol under the
+/// cursor in every scannable `.blood` file of the workspace, each as a `Location`.
+///
+/// Open documents are matched against their live text; closed files are read from disk. When
+/// `include_declaration` is false and the cursor resolves to a definition, that definition's own
+/// selection span is left out. Results stay in walk order here; `server_apply` sorts and caps
+/// them with `blood.lsp.sort_and_cap_references`.
+priv fn lsp_resolve_references(
+    be: LspBackend,
+    doc: blood.lsp.OpenDoc,
+    byte_offset: u64,
+    include_declaration: bool,
+) -> Vec<blood.lsp.Location> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let snap: Option<blood.lsp.DocSnapshot> = be.snapshots.get_cloned(doc.uri)
+    let query_off: u64 = match snap {
+        .Some(s) => if s.text == doc.text { byte_offset } else { blood.lsp.map_offset_to_old(s.text, doc.text, byte_offset) },
+        .None => byte_offset,
+    }
+    let name: str = ""
+    let def_index: Option<u64> = .None
+    match snap {
+        .Some(s) => {
+            if s.index.lookup(query_off) is .Some(hit) && hit.def_index < be.defs.len() {
+                if lsp_resolve_target(be, hit, true) is .Some(ti) {
+                    name = be.defs[ti].name.clone()
+                    def_index = .Some(ti)
+                }
+            }
+            if name.len() == 0u64 {
+                if lsp_lookup_nav(be, doc.uri, query_off) is .Some(nh) {
+                    if lsp_nav_target_def(nh.target) is .Some(di) && di < be.defs.len() {
+                        name = be.defs[di].name.clone()
+                        def_index = .Some(di)
+                    }
+                }
+            }
+            if name.len() == 0u64 {
+                name = lsp_word_at(s.text, query_off)
+            }
+        },
+        .None => name = lsp_word_at(doc.text, byte_offset),
+    }
+    if name.len() == 0u64 {
+        return []
+    }
+    let decl_rel: str = ""
+    let decl_span: blood.lsp.ByteSpan = blood.lsp.ByteSpan.new(0u64, 0u64)
+    if !include_declaration {
+        if def_index is .Some(ti) && ti < be.defs.len() {
+            decl_rel = be.defs[ti].path.clone()
+            decl_span = be.defs[ti].selection_span
+        }
+    }
+    let name_bytes = std.bytes.of_str(name)
+    let out: Vec<blood.lsp.Location> = []
+    for rel in lsp_workspace_blood_rels(be)? {
+        let .Some(uri) = lsp_uri_for_rel(be, be.uri_by_rel, rel) else { continue }
+        let (text, index) = lsp_file_text(be, rel)
+        let raw = std.bytes.of_str(text)
+        let spans: Vec<blood.lsp.ByteSpan> = []
+        lsp_word_spans(raw, name_bytes, mut spans)
+        for span in spans {
+            if decl_rel != "" && decl_rel == rel && span.lo < decl_span.hi && decl_span.lo < span.hi {
+                continue
+            }
+            out.push(blood.lsp.Location { uri: uri.clone(), range: span.to_range(index, text, be.encoding) })
+        }
+    }
+    out
+}
+
 priv fn lsp_resolve_hover(
     be: LspBackend,
     doc: blood.lsp.OpenDoc,
@@ -634,6 +918,31 @@ priv fn lsp_backend_handle(
                 lsp_resolve_definition(be, doc, byte_offset)
             }
             .Definition { id, result, token }
+        }
+        .References { id, doc, byte_offset, include_declaration, token } => {
+            lsp_ensure_roots(mut be)
+            let result: Vec<blood.lsp.Location> = if !be.has_indexed {
+                []
+            } else {
+                try {
+                    lsp_resolve_references(be, doc, byte_offset, include_declaration)?
+                } catch {
+                    std.sys.IoError { .. } => {
+                        lsp_log("references: workspace walk failed")
+                        []
+                    },
+                }
+            }
+            .References { id, result, token }
+        }
+        .TypeDefinition { id, doc, byte_offset, token } => {
+            lsp_ensure_roots(mut be)
+            let result: Option<blood.lsp.Location> = if !be.has_indexed {
+                .None
+            } else {
+                lsp_resolve_type_definition(be, doc, byte_offset)
+            }
+            .TypeDefinition { id, result, token }
         }
         .DocumentSymbols { id, doc, token } => {
             lsp_ensure_roots(mut be)

@@ -224,6 +224,101 @@ test "lsp_backend: scratch isolation, diagnostics, Phase.Access, hover/def/symbo
     }
 }
 
+test "lsp_backend: references find every whole-word site across open and closed files, and typeDefinition resolves the return type" {
+    if std.os.target_os() > 1u8 { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = std.os.temp_dir(sse_tmp(), "b2-lsp-ref")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/proj"
+        std.os.mkdir_all("$root/src")?
+        lt_put("$root/package.blood", "Package { name: \"demo\" }\n")?
+        // a.blood defines the symbol and its return type. `answer` stays closed at first.
+        let src_a = "namespace demo.a;\n\n/// The magic container.\npub struct Magic { v: u64 }\n\n/// Returns the magic constant.\npub fn answer() -> Magic {\n    Magic { v: 42 }\n}\n"
+        // b.blood calls it and holds `answers`, a similar word that must not match.
+        let src_b = "namespace demo.b;\n\npub fn compute() -> u64 {\n    let m = demo.a.answer()\n    m.v + 1\n}\n\npub fn answers() -> u64 {\n    0\n}\n"
+        lt_put("$root/src/a.blood", src_a)?
+        lt_put("$root/src/b.blood", src_b)?
+        let uri_a = blood.lsp.path_to_uri("$root/src/a.blood")?
+        let uri_b = blood.lsp.path_to_uri("$root/src/b.blood")?
+        let root_uri = blood.lsp.path_to_uri(root)?
+        let id = k2r_identity()?
+        let id_rpc = blood.lsp.RpcId.Int { value: 1i64 }
+
+        let be = lsp_backend_new(LspBackendConfig { identity: id.clone() })
+        defer lsp_backend_close(mut be)
+        let init_rep = lsp_backend_handle(mut be, .Initialize { root_uri: .Some(root_uri.clone()), root_path: .None, encoding: .Utf8 })
+        assert init_rep is .None
+
+        // Open b.blood only. References on `answer` must still find the closed a.blood
+        // declaration, and must skip `answers`.
+        let open_b = lsp_backend_handle(mut be, .DidOpen { doc: lt_doc(uri_b.clone(), 1i64, src_b.clone()) })
+        match lt_diags_for(open_b, uri_b) {
+            .Some((ver, diags)) => assert ver == .Some(1i64) && diags.len() == 0u64
+            .None => assert false
+        }
+        let call_off = lt_find_byte(src_b, "demo.a.answer") + 7u64
+        let refs = lsp_backend_handle(mut be, .References { id: id_rpc.clone(), doc: lt_doc(uri_b.clone(), 1i64, src_b.clone()), byte_offset: call_off, include_declaration: true, token: 2u64 })
+        match refs {
+            .References { result, token, .. } => {
+                assert token == 2u64 && result.len() == 2u64
+                // Sorted by (uri, range): the a.blood declaration comes first.
+                assert result[0u64].uri == uri_a && result[0u64].range.start.line == 6u32
+                assert result[1u64].uri == uri_b && result[1u64].range.start.line == 3u32
+            },
+            _ => assert false
+        }
+
+        // includeDeclaration false drops the declaration site.
+        let refs_nodecl = lsp_backend_handle(mut be, .References { id: id_rpc.clone(), doc: lt_doc(uri_b.clone(), 1i64, src_b.clone()), byte_offset: call_off, include_declaration: false, token: 3u64 })
+        match refs_nodecl {
+            .References { result, .. } => assert result.len() == 1u64 && result[0u64].uri == uri_b
+            _ => assert false
+        }
+
+        // typeDefinition on the call site resolves `answer`'s return type `Magic`.
+        let td = lsp_backend_handle(mut be, .TypeDefinition { id: id_rpc.clone(), doc: lt_doc(uri_b.clone(), 1i64, src_b.clone()), byte_offset: call_off, token: 4u64 })
+        match td {
+            .TypeDefinition { result: .Some(loc), token, .. } => {
+                assert token == 4u64 && loc.uri == uri_a && loc.range.start.line == 3u32
+                // "Magic" starts 11 characters into the declaration line, after "pub struct ".
+                assert loc.range.start.character == 11u32
+            },
+            _ => assert false
+        }
+
+        // A local binding carries no type row, so typeDefinition stays null.
+        let m_off = lt_find_byte(src_b, "let m = ") + 5u64
+        let td_local = lsp_backend_handle(mut be, .TypeDefinition { id: id_rpc.clone(), doc: lt_doc(uri_b.clone(), 1i64, src_b.clone()), byte_offset: m_off, token: 5u64 })
+        match td_local {
+            .TypeDefinition { result: .None, .. } => (),
+            _ => assert false
+        }
+
+        // Open a.blood: a nominal target resolves to itself, and references from the
+        // declaration site find the same two sites.
+        let open_a = lsp_backend_handle(mut be, .DidOpen { doc: lt_doc(uri_a.clone(), 1i64, src_a.clone()) })
+        match lt_diags_for(open_a, uri_a) {
+            .Some((ver, diags)) => assert ver == .Some(1i64) && diags.len() == 0u64
+            .None => assert false
+        }
+        let struct_off = lt_find_byte(src_a, "pub struct Magic") + 12u64
+        let td_struct = lsp_backend_handle(mut be, .TypeDefinition { id: id_rpc.clone(), doc: lt_doc(uri_a.clone(), 1i64, src_a.clone()), byte_offset: struct_off, token: 6u64 })
+        match td_struct {
+            .TypeDefinition { result: .Some(loc), .. } => assert loc.uri == uri_a && loc.range.start.line == 3u32
+            _ => assert false
+        }
+        let decl_off = lt_find_byte(src_a, "pub fn answer") + 7u64
+        let refs_decl = lsp_backend_handle(mut be, .References { id: id_rpc.clone(), doc: lt_doc(uri_a.clone(), 1i64, src_a.clone()), byte_offset: decl_off, include_declaration: true, token: 7u64 })
+        match refs_decl {
+            .References { result, .. } => {
+                assert result.len() == 2u64
+                assert result[0u64].uri == uri_a && result[1u64].uri == uri_b
+            },
+            _ => assert false
+        }
+    }
+}
+
 test "lsp_backend: existing store tree stays untouched, reuses Session, recovers on external HEAD advance, and isolates branches" {
     if std.os.target_os() > 1u8 { return }
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {

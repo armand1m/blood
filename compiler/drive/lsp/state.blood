@@ -101,6 +101,13 @@ priv struct LspBackend {
     priv uri_by_rel: Map<str, str> = Map.new()
     priv snapshots: blood.lsp.SnapshotStore = blood.lsp.SnapshotStore.new()
     priv nav_by_uri: Map<str, LspDocNav> = Map.new()
+    /// Type-name resolver built alongside `defs` during `lsp_index_from_read`; backs
+    /// `textDocument/typeDefinition`.
+    priv type_resolver: LspTypeResolver = lsp_type_resolver_new()
+    /// Declared namespace and package per workspace relative path, keyed like `defs_by_path`.
+    /// One file holds one namespace, so both maps share the rel-path key space.
+    priv ns_by_rel: Map<str, str> = Map.new()
+    priv pkg_by_rel: Map<str, str> = Map.new()
     priv defs: Vec<LspDefInfo> = []
     priv defs_by_path: Map<str, Vec<u64>> = Map.new()
     /// Non-empty per-definition expression-target maps (`expr_id -> def_index`), keyed by

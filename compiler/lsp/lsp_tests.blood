@@ -127,6 +127,16 @@ fn RecordingHost.handle(mut host: RecordingHost, move action: LspAction) -> LspR
                 token,
             }
         },
+        LspAction.References { id, doc, token, .. } => LspReply.References {
+            id,
+            result: [Location { uri: doc.uri.clone(), range: lsp_test_range(0u32, 3u32, 0u32, 7u32) }],
+            token,
+        },
+        LspAction.TypeDefinition { id, doc, token, .. } => LspReply.TypeDefinition {
+            id,
+            result: Option.Some(Location { uri: doc.uri.clone(), range: lsp_test_range(1u32, 0u32, 1u32, 5u32) }),
+            token,
+        },
         LspAction.DocumentSymbols { id, token, .. } => {
             LspReply.DocumentSymbols {
                 id,
@@ -403,6 +413,8 @@ test "lsp server: lifecycle, sync, diagnostic clearing, cancellation, and stdio 
     assert s.encoding == PositionEncoding.Utf8
     assert host.last_encoding == PositionEncoding.Utf8
     assert host.init_calls == 1u64 && host.last_root_uri == "file:///workspace"
+    assert init_replies[0u64].contains("\"referencesProvider\":true")
+    assert init_replies[0u64].contains("\"typeDefinitionProvider\":true")
 
     // didOpen publishes diagnostics; didChange clears them when host reports none.
     host.next_diag_msg = "bad type"
@@ -418,6 +430,16 @@ test "lsp server: lifecycle, sync, diagnostic clearing, cancellation, and stdio 
 
     let sym_replies: Vec<str> = lsp_test_step(mut s, mut host, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/a.blood\"}}}")
     assert sym_replies.len() == 1u64 && sym_replies[0u64].contains("\"name\":\"main\"")
+
+    // References and typeDefinition dispatch through LspAction.
+    let ref_replies: Vec<str> = lsp_test_step(mut s, mut host, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/a.blood\"},\"position\":{\"line\":0,\"character\":3}}}")
+    assert ref_replies.len() == 1u64 && ref_replies[0u64].contains("\"uri\":\"file:///workspace/a.blood\"")
+    let td_replies: Vec<str> = lsp_test_step(mut s, mut host, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/typeDefinition\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/a.blood\"},\"position\":{\"line\":0,\"character\":3}}}")
+    assert td_replies.len() == 1u64 && td_replies[0u64].contains("\"line\":1")
+    let ref_unknown: Vec<str> = lsp_test_step(mut s, mut host, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/unknown.blood\"},\"position\":{\"line\":0,\"character\":0}}}")
+    assert ref_unknown.len() == 1u64 && ref_unknown[0u64] == "{\"jsonrpc\":\"2.0\",\"id\":10,\"result\":[]}"
+    let td_unknown: Vec<str> = lsp_test_step(mut s, mut host, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/typeDefinition\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/unknown.blood\"},\"position\":{\"line\":0,\"character\":0}}}")
+    assert td_unknown.len() == 1u64 && td_unknown[0u64] == "{\"jsonrpc\":\"2.0\",\"id\":11,\"result\":null}"
 
     // Cancellation suppresses queued request id 5.
     assert lsp_test_step(mut s, mut host, "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":5}}").len() == 0u64

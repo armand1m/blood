@@ -127,6 +127,6 @@ vim.lsp.enable("blood")
 Checking `workspace.blood` before `package.blood` attaches workspace members at the workspace root.
 
 The server publishes diagnostics and advertises document sync (open, close, save, full-text change),
-hover, go-to-definition, document symbols, workspace symbols, and folding ranges. It is read-only
-today: completion, formatting (`vim.lsp.buf.format()`), rename, and references are not supported
-yet.
+hover, go-to-definition, go-to-type-definition, references, document symbols, workspace symbols,
+and folding ranges. It is read-only today: completion, formatting (`vim.lsp.buf.format()`), and
+rename are not supported yet.
